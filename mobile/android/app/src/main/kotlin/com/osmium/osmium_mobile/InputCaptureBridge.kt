@@ -56,12 +56,10 @@ class InputCaptureBridge : EventChannel.StreamHandler {
         val sink = eventSink ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE, MotionEvent.ACTION_HOVER_MOVE -> {
-                var dx = event.x
-                var dy = event.y
-                if (dx == 0f && dy == 0f) {
-                    dx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
-                    dy = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
-                }
+                // In captured mode the event's x/y are meaningless (often a
+                // stale frozen position), so always read the relative axes.
+                val dx = event.getAxisValue(MotionEvent.AXIS_RELATIVE_X)
+                val dy = event.getAxisValue(MotionEvent.AXIS_RELATIVE_Y)
                 if (dx != 0f || dy != 0f) {
                     sink.success(
                         mapOf(
@@ -103,6 +101,112 @@ class InputCaptureBridge : EventChannel.StreamHandler {
 
     fun releaseCapturedMouseButtons() {
         emitButtonDiff(0)
+    }
+
+    // --- Non-captured external mouse / BLE trackpad passthrough ---
+    //
+    // Some keyboards (e.g. Xiaomi's floating keyboard) deliver trackpad
+    // events that never reach the Flutter pointer pipeline as mouse events,
+    // so while a session streams the native layer forwards them directly.
+
+    fun handlePhysicalMouseEvent(event: MotionEvent): Boolean {
+        val source = event.getSource()
+        val isMouseLike =
+            (source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+                (source and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
+        if (!isMouseLike) return false
+        val sink = eventSink ?: return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_MOVE,
+            MotionEvent.ACTION_MOVE,
+            MotionEvent.ACTION_DOWN,
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_BUTTON_PRESS,
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                sink.success(
+                    mapOf(
+                        "kind" to "pointer_position",
+                        "x" to event.x.toDouble(),
+                        "y" to event.y.toDouble(),
+                        "buttons" to event.buttonState
+                    )
+                )
+            }
+            MotionEvent.ACTION_SCROLL -> {
+                val v = (event.getAxisValue(MotionEvent.AXIS_VSCROLL) * 120f).roundToInt()
+                val h = (event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120f).roundToInt()
+                if (v != 0 || h != 0) {
+                    sink.success(
+                        mapOf(
+                            "kind" to "pointer_wheel",
+                            "dx" to h,
+                            "dy" to v
+                        )
+                    )
+                }
+            }
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT -> {
+                // Consumed so the system cursor never interacts with the
+                // Flutter UI underneath the session view.
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    // --- Windows key passthrough ---
+    //
+    // HyperOS and other ROMs swallow KEYCODE_META_* to open the local
+    // taskbar before any app sees the event; intercept it here and let
+    // Dart forward a real Win press to the host instead.
+
+    private val heldMetaKeys = mutableSetOf<Int>()
+
+    fun handleMetaKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_META_LEFT &&
+            event.keyCode != KeyEvent.KEYCODE_META_RIGHT
+        ) {
+            return false
+        }
+        val isDown = event.action == KeyEvent.ACTION_DOWN
+        if (isDown && event.repeatCount > 0) return true
+        if (isDown) heldMetaKeys.add(event.keyCode) else heldMetaKeys.remove(event.keyCode)
+        eventSink?.success(
+            mapOf(
+                "kind" to "win_key",
+                "keyCode" to event.keyCode,
+                "isDown" to isDown
+            )
+        )
+        return true
+    }
+
+    // Releases any Win keys still held when forwarding turns off.
+    fun releaseMetaKeys() {
+        val sink = eventSink
+        if (sink == null) {
+            heldMetaKeys.clear()
+            return
+        }
+        for (code in heldMetaKeys) {
+            sink.success(
+                mapOf(
+                    "kind" to "win_key",
+                    "keyCode" to code,
+                    "isDown" to false
+                )
+            )
+        }
+        heldMetaKeys.clear()
+    }
+
+    fun emitPointerCapture(active: Boolean) {
+        eventSink?.success(
+            mapOf(
+                "kind" to "pointer_capture",
+                "active" to active
+            )
+        )
     }
 
     private fun emitButtonDiff(newState: Int) {

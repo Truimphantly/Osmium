@@ -377,6 +377,24 @@ class RemoteSessionController extends ChangeNotifier {
   final _pendingMouseClicks = <int, Timer>{};
   bool get pointerCaptureActive => _pointerCaptureActive;
 
+  /// Raw positions of an external mouse/trackpad forwarded by the native
+  /// bridge while a session streams, in raw view pixels. The touch layer
+  /// maps them onto the host screen; some BLE trackpads never produce
+  /// Flutter pointer events at all, so the native path is the only one.
+  final ValueNotifier<NativePointerPositionEvent?> nativePointerPosition =
+      ValueNotifier<NativePointerPositionEvent?>(null);
+
+  /// Set while waiting for Android's onPointerCaptureChanged after
+  /// requesting capture; fires a hint when no grant ever arrives.
+  Timer? _captureGrantTimer;
+  /// Set once capture is granted; if the device produces no relative deltas
+  /// in time (BLE trackpads often can't), capture auto-falls-back off.
+  Timer? _captureProbeTimer;
+  bool _captureSawDelta = false;
+
+  // KeyEvent.KEYCODE_META_RIGHT (115); META_LEFT is the fallback below.
+  static const int _androidKeyMetaRight = 115;
+
   (int, bool)? _lastMouseMode;
 
   bool get canChooseCursorSize =>
@@ -1924,6 +1942,10 @@ class RemoteSessionController extends ChangeNotifier {
     _nativeInputSub?.cancel();
     _nativeInputSub = platformBridge.events.listen(_handleNativeInput);
 
+    // External mouse/trackpad motion and Win keys arrive natively while the
+    // session streams; see MainActivity.dispatchGenericMotionEvent.
+    unawaited(platformBridge.setPhysicalInputForwarding(true));
+
     unawaited(_relayBitrateSub?.cancel());
     _relayBitrateSub = signaling.relayBitrateStream.listen((id) {
       if (_sessionId.toUpperCase() == id && _isVideoOnRelay) {
@@ -2299,6 +2321,7 @@ class RemoteSessionController extends ChangeNotifier {
         }
         break;
       case NativePointerDeltaEvent(:final dx, :final dy):
+        if (dx != 0 || dy != 0) _captureSawDelta = true;
         if (!_viewOnly && _pointerCaptureActive) {
           final sensitivity = _settings.capturedMouseSensitivity;
           final x = dx * sensitivity + _capturedMouseRemainderX;
@@ -2318,6 +2341,8 @@ class RemoteSessionController extends ChangeNotifier {
         }
         break;
       case NativePointerCaptureEvent(:final active):
+        _captureGrantTimer?.cancel();
+        _captureGrantTimer = null;
         if (active && _hostStatus.requiresSecureDesktopInput) {
           unawaited(platformBridge.setPointerCapture(false));
         } else {
@@ -2336,6 +2361,27 @@ class RemoteSessionController extends ChangeNotifier {
       case NativePointerWheelEvent(:final dx, :final dy):
         if (!_viewOnly) {
           engine.sendMouseWheel(_sessionHandle, dx: dx, dy: dy);
+        }
+        break;
+      case NativePointerPositionEvent(:final x, :final y, :final buttons):
+        // Raw view pixels; the touch layer owns the video-rect math that
+        // turns them into host coordinates, so hand them over untouched.
+        if (!_viewOnly) {
+          nativePointerPosition.value = NativePointerPositionEvent(
+            x,
+            y,
+            buttons,
+          );
+        }
+        break;
+      case NativeWinKeyEvent(:final keyCode, :final isDown):
+        // The ROM eats Meta keys to open the local taskbar, so the native
+        // layer forwards them; map back onto the host's Win keys.
+        if (!_viewOnly) {
+          sendKey(
+            keyCode == _androidKeyMetaRight ? WinKeys.rWin : WinKeys.lWin,
+            isDown,
+          );
         }
         break;
       case NativeGamepadEvent():
@@ -2802,7 +2848,19 @@ class RemoteSessionController extends ChangeNotifier {
       if (next && !ok) _emitToast(OsmiumI18n.current.connectAnExternalMouseThatSupportsCapture);
       return;
     }
-    _setPointerCaptureActive(ok);
+    if (!next) {
+      _setPointerCaptureActive(false);
+      return;
+    }
+    // Android: the method call returns before the system decides whether to
+    // grant capture, so trust the NativePointerCaptureEvent instead of the
+    // optimistic return value; if no grant ever arrives, hint at it.
+    _captureGrantTimer?.cancel();
+    _captureGrantTimer = Timer(const Duration(milliseconds: 800), () {
+      if (!_disposed && !_pointerCaptureActive) {
+        _emitToast(OsmiumI18n.current.connectAnExternalMouseThatSupportsCapture);
+      }
+    });
   }
 
   void _setPointerCaptureActive(bool active) {
@@ -2811,6 +2869,25 @@ class RemoteSessionController extends ChangeNotifier {
     _capturedMouseRemainderX = 0;
     _capturedMouseRemainderY = 0;
     _syncMouseMode();
+    _captureGrantTimer?.cancel();
+    _captureGrantTimer = null;
+    _captureProbeTimer?.cancel();
+    _captureProbeTimer = null;
+    if (active) {
+      // A frozen pointer can sit on the taskbar's show-desktop corner; park
+      // it mid-screen until real movement arrives. And if the device never
+      // produces relative deltas (BLE trackpads often can't), capture would
+      // leave the host pointer dead, so fall back to the absolute path.
+      _captureSawDelta = false;
+      sendAbsoluteMouse(0.5, 0.5);
+      _captureProbeTimer = Timer(const Duration(milliseconds: 900), () {
+        if (_disposed || !_pointerCaptureActive) return;
+        if (!_captureSawDelta) {
+          _emitToast(OsmiumI18n.current.connectAnExternalMouseThatSupportsCapture);
+          unawaited(togglePointerCapture());
+        }
+      });
+    }
     notifyListeners();
   }
 
@@ -3068,6 +3145,13 @@ class RemoteSessionController extends ChangeNotifier {
       _pointerCaptureActive = false;
       await platformBridge.setPointerCapture(false);
     }
+    _captureGrantTimer?.cancel();
+    _captureGrantTimer = null;
+    _captureProbeTimer?.cancel();
+    _captureProbeTimer = null;
+    // Stop consuming external mouse/Win-key events; the phone UI gets them
+    // back so the app itself stays operable outside a session.
+    unawaited(platformBridge.setPhysicalInputForwarding(false));
 
     for (final button in _pendingMouseClicks.keys.toList()) {
       _finishMouseClick(button);
@@ -3117,6 +3201,7 @@ class RemoteSessionController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     disconnect(notifySignaling: true, resetState: false);
+    nativePointerPosition.dispose();
     super.dispose();
   }
 }

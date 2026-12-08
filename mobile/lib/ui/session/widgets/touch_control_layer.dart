@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_miuix/miuix.dart';
 
@@ -272,6 +273,9 @@ class TouchControlLayerState extends State<TouchControlLayer>
     widget.signals.textFocus.addListener(_updateLift);
     widget.signals.hostStatus.addListener(_handleHostDesktopChanged);
     widget.keyboardBar?.addListener(_updateLift);
+    widget.controller.nativePointerPosition.addListener(
+      _onNativePointerPosition,
+    );
   }
 
   @override
@@ -292,6 +296,14 @@ class TouchControlLayerState extends State<TouchControlLayer>
       widget.signals.textFocus.addListener(_updateLift);
       oldWidget.signals.hostStatus.removeListener(_handleHostDesktopChanged);
       widget.signals.hostStatus.addListener(_handleHostDesktopChanged);
+    }
+    if (widget.controller != oldWidget.controller) {
+      oldWidget.controller.nativePointerPosition.removeListener(
+        _onNativePointerPosition,
+      );
+      widget.controller.nativePointerPosition.addListener(
+        _onNativePointerPosition,
+      );
     }
     if (widget.keyboardBar != oldWidget.keyboardBar) {
       oldWidget.keyboardBar?.removeListener(_updateLift);
@@ -353,6 +365,9 @@ class TouchControlLayerState extends State<TouchControlLayer>
     widget.signals.textFocus.removeListener(_updateLift);
     widget.signals.hostStatus.removeListener(_handleHostDesktopChanged);
     widget.keyboardBar?.removeListener(_updateLift);
+    widget.controller.nativePointerPosition.removeListener(
+      _onNativePointerPosition,
+    );
     _loupe.dispose();
     _zoomSpring.dispose();
     _liftAnim.dispose();
@@ -691,6 +706,26 @@ class TouchControlLayerState extends State<TouchControlLayer>
     if (!_isPhysicalMouse(e) || widget.controller.pointerCaptureActive) return;
     _pointAt(e.localPosition, viewport);
     _syncPhysicalMouseButtons(e.buttons);
+  }
+
+  /// Absolute moves of an external mouse/trackpad captured by the native
+  /// bridge, in raw view pixels. Some BLE trackpads never reach Flutter's
+  /// pointer pipeline at all, so while a session streams the native layer
+  /// forwards them directly and this maps them onto the host screen.
+  void _onNativePointerPosition() {
+    if (!mounted) return;
+    final event = widget.controller.nativePointerPosition.value;
+    if (event == null) return;
+    // The captured-pointer path owns the pointer while capture is active.
+    if (widget.controller.pointerCaptureActive) return;
+    if (_lastViewport.isEmpty) return;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final dpr = widget.devicePixelRatio > 0 ? widget.devicePixelRatio : 1.0;
+    final local = box.globalToLocal(Offset(event.x / dpr, event.y / dpr));
+    widget.onUserInteraction();
+    _pointAt(local, _lastViewport);
+    _syncPhysicalMouseButtons(event.buttons);
   }
 
   void _onPointerSignal(PointerSignalEvent e, Size viewport) {

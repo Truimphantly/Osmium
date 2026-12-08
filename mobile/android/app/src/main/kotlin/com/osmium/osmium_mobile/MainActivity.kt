@@ -46,6 +46,7 @@ class MainActivity : FlutterActivity() {
     private val avatarExecutor = Executors.newSingleThreadExecutor()
     private var pointerCaptureActive = false
     private var pointerCaptureDesired = false
+    private var physicalInputForwarding = false
     private var captureTargetView: View? = null
     private var initialDeepLink: String? = null
     private var deepLinkSink: EventChannel.EventSink? = null
@@ -344,6 +345,12 @@ class MainActivity : FlutterActivity() {
                     setPointerCaptureEnabled(enabled)
                     result.success(pointerCaptureActive)
                 }
+                "setPhysicalInputForwarding" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    physicalInputForwarding = enabled
+                    if (!enabled) inputBridge.releaseMetaKeys()
+                    result.success(true)
+                }
                 "setGamepadRumble" -> {
                     val left = (call.argument<Int>("left") ?: 0).coerceIn(0, 255)
                     val right = (call.argument<Int>("right") ?: 0).coerceIn(0, 255)
@@ -478,6 +485,9 @@ class MainActivity : FlutterActivity() {
     override fun onPointerCaptureChanged(hasCapture: Boolean) {
         super.onPointerCaptureChanged(hasCapture)
         pointerCaptureActive = hasCapture
+        // Tell Dart the *actual* grant state; the method call that requested
+        // capture returns before the system decides.
+        inputBridge.emitPointerCapture(hasCapture)
         if (!hasCapture) {
             inputBridge.releaseCapturedMouseButtons()
         }
@@ -529,11 +539,24 @@ class MainActivity : FlutterActivity() {
         if (inputBridge.handleGamepadKeyEvent(event)) {
             return true
         }
+        // Win/Meta keys are eaten by the ROM (local taskbar) before Flutter
+        // ever sees them; while a session streams, forward them instead.
+        if (physicalInputForwarding && inputBridge.handleMetaKeyEvent(event)) {
+            return true
+        }
         return super.dispatchKeyEvent(event)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (inputBridge.handleGamepadMotionEvent(event)) {
+            return true
+        }
+        // External mouse/trackpad events go straight to the host while a
+        // session streams; some BLE trackpads never produce Flutter mouse
+        // events, and hover support depends on them.
+        if (physicalInputForwarding && !pointerCaptureActive &&
+            inputBridge.handlePhysicalMouseEvent(event)
+        ) {
             return true
         }
         return super.dispatchGenericMotionEvent(event)

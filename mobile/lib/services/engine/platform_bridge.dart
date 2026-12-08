@@ -45,6 +45,26 @@ class NativePointerWheelEvent extends NativeInputEvent {
   final int dy;
 }
 
+/// Absolute position of an external mouse/trackpad captured natively, in raw
+/// view pixels. Some BLE trackpads never reach Flutter's pointer pipeline,
+/// so the native layer forwards their events directly while a session runs.
+/// [buttons] uses Android's buttonState bits, which numerically match
+/// Flutter's kPrimaryMouseButton-family masks.
+class NativePointerPositionEvent extends NativeInputEvent {
+  const NativePointerPositionEvent(this.x, this.y, this.buttons);
+  final double x;
+  final double y;
+  final int buttons;
+}
+
+/// A Win/Meta keypress the ROM would otherwise consume to open the local
+/// taskbar; forwarded natively so the host receives a real Win key.
+class NativeWinKeyEvent extends NativeInputEvent {
+  const NativeWinKeyEvent(this.keyCode, this.isDown);
+  final int keyCode;
+  final bool isDown;
+}
+
 class NativeGamepadEvent extends NativeInputEvent {
   const NativeGamepadEvent({
     required this.controllerIndex,
@@ -254,6 +274,17 @@ class PlatformBridge {
           (raw['dx'] as num?)?.toInt() ?? 0,
           (raw['dy'] as num?)?.toInt() ?? 0,
         );
+      case 'pointer_position':
+        return NativePointerPositionEvent(
+          (raw['x'] as num?)?.toDouble() ?? 0.0,
+          (raw['y'] as num?)?.toDouble() ?? 0.0,
+          (raw['buttons'] as num?)?.toInt() ?? 0,
+        );
+      case 'win_key':
+        return NativeWinKeyEvent(
+          (raw['keyCode'] as num?)?.toInt() ?? 0,
+          raw['isDown'] == true,
+        );
       case 'gamepad':
         return NativeGamepadEvent(
           controllerIndex: (raw['controllerIndex'] as num?)?.toInt() ?? 0,
@@ -343,6 +374,19 @@ class PlatformBridge {
     } catch (_) {
       return false;
     }
+  }
+
+  /// While a session streams, external mouse/trackpad motion and Win keys are
+  /// intercepted natively and forwarded through the input-event channel
+  /// instead of relying on Flutter's pointer/key pipeline (which never sees
+  /// some BLE trackpads and loses Meta keys to the ROM's taskbar shortcut).
+  Future<void> setPhysicalInputForwarding(bool enabled) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _methodChannel.invokeMethod<void>('setPhysicalInputForwarding', {
+        'enabled': enabled,
+      });
+    } catch (_) {}
   }
 
   Future<void> setImmersiveMode(bool enabled) async {
