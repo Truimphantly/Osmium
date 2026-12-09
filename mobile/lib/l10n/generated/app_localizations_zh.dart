@@ -127,9 +127,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get importConfig => '导入配置';
 
   @override
-  String get exportDialogTitle => '保存键位配置';
-
-  @override
   String get sessionDebugMode => '调试模式';
 
   @override
@@ -152,6 +149,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sessionDebugLogShareFailed => '无法打开系统分享';
+
+  @override
+  String get exportDialogTitle => '保存键位配置';
 
   @override
   String get importDialogTitle => '选择键位配置文件';
@@ -1401,10 +1401,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get networkOsdLarge => '大';
 
   @override
-  String networkOsdBitrate(String value) => '码率${value} Mbps';
+  String networkOsdBitrate(String value) {
+    return '码率$value Mbps';
+  }
 
   @override
-  String networkOsdLoss(String value) => '丢包${value}%';
+  String networkOsdLoss(String value) {
+    return '丢包$value%';
+  }
 
   @override
   String get compact2 => '精简';
@@ -2587,14 +2591,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get extendedDisplayCustomResolution => '自定义分辨率';
 
   @override
-  String extendedDisplayConfigureInvite(String device) =>
-      '$device请求将本设备用作Windows无线扩展显示器。';
+  String extendedDisplayConfigureInvite(String device) {
+    return '$device请求将本设备用作Windows无线扩展显示器。';
+  }
 
   @override
-  String extendedDisplayNativeResolution(int width, int height) => '手机原生分辨率$width×$height';
+  String extendedDisplayNativeResolution(int width, int height) {
+    return '手机原生分辨率$width×$height';
+  }
 
   @override
-  String get extendedDisplayInvalidResolution => '请输入偶数像素值，宽度320至8192，高度320至4320。';
+  String get extendedDisplayInvalidResolution =>
+      '请输入偶数像素值，宽度320至8192，高度320至4320。';
 
   @override
   String get extendedDisplayWidth => '宽度（像素）';
@@ -2612,7 +2620,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get layoutWorkshopCloudQuota => '云端配额';
 
   @override
-  String layoutWorkshopCloudUsage(int used, int limit, int remaining) => '已用$used/$limit套 - 剩余$remaining套';
+  String layoutWorkshopCloudUsage(int used, int limit, int remaining) {
+    return '已用$used/$limit套 - 剩余$remaining套';
+  }
 
   @override
   String get layoutWorkshopQuotaSignIn => '登录后查看云端配额';
